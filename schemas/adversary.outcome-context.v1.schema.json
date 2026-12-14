@@ -25,8 +25,25 @@
     "sources": {
       "type": "array",
       "minItems": 1,
-      "maxItems": 12,
       "allOf": [
+        {
+          "contains": {
+            "type": "object",
+            "required": ["kind"],
+            "properties": { "kind": { "const": "database_performance" } }
+          },
+          "minContains": 0,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": ["kind"],
+            "properties": { "kind": { "not": { "const": "database_performance" } } }
+          },
+          "minContains": 0,
+          "maxContains": 12
+        },
         {
           "not": {
             "contains": {
@@ -58,7 +75,8 @@
               "pull_request_title",
               "pull_request_body",
               "linked_issue",
-              "human_clarification"
+              "human_clarification",
+              "database_performance"
             ]
           },
           "reference_url": { "type": "string", "maxLength": 2048, "pattern": "^https://[^/@]+/" },
@@ -69,7 +87,7 @@
             "pattern": "[^\\s\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]"
           }
         },
-        "if": { "properties": { "kind": { "const": "linked_issue" } } },
+        "if": { "properties": { "kind": { "enum": ["linked_issue", "database_performance"] } } },
         "then": { "required": ["reference_url"] },
         "else": { "not": { "required": ["reference_url"] } }
       }
