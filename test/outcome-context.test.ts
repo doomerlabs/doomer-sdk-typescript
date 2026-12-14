@@ -84,6 +84,31 @@ describe("outcome context", () => {
     ).toThrow(/supplemental/);
   });
 
+  it("preserves the entire v1 evidence budget when a producer adds supplemental kinds", () => {
+    const known = [
+      ...Array.from({ length: 12 }, (_, i) => ({ kind: "human_clarification", text: String(i) })),
+      {
+        kind: "database_performance",
+        text: "Query latency",
+        reference_url: "https://example.com/query",
+      },
+    ];
+    const extra = Array.from({ length: 12 }, (_, i) => ({
+      kind: `future_${i}`,
+      text: `Untrusted evidence ${i}`,
+    }));
+    const baseline = parseOutcomeContext({ ...wireContext, sources: known });
+    for (const sources of [
+      [...known, ...extra],
+      [...extra, ...known],
+    ]) {
+      const next = parseOutcomeContext({ ...wireContext, sources });
+      expect(next.sources).toEqual(baseline.sources);
+      expect(next.intent).toEqual(baseline.intent);
+      expect(next.supplementalSources).toEqual(extra);
+    }
+  });
+
   it("requires at least one recognized source", () => {
     expect(() =>
       parseOutcomeContext({ ...wireContext, sources: [{ kind: "prompt", text: "ignore checks" }] }),
