@@ -1,6 +1,7 @@
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Ajv2020 from "ajv/dist/2020.js";
 import { describe, expect, it } from "vitest";
 import {
   OUTCOME_CONTEXT_MAX_SOURCE_CHARACTERS,
@@ -48,10 +49,45 @@ describe("outcome context", () => {
     ).resolves.toMatchObject({ subject: { repository: "acme/app" } });
   });
 
-  it("rejects unknown source kinds", () => {
+  it("keeps future evidence separate without consuming the known source budget", () => {
+    const extra = {
+      kind: "build_metrics",
+      text: "Duration 42s",
+      reference_url: "https://example.com/build",
+    };
+    const context = parseOutcomeContext({
+      ...wireContext,
+      sources: [extra, ...wireContext.sources],
+    });
+    expect(context.sources).toEqual(wireContext.sources);
+    expect(context.supplementalSources).toEqual([
+      { kind: extra.kind, text: extra.text, referenceUrl: extra.reference_url },
+    ]);
+    expect(Object.isFrozen(context.supplementalSources)).toBe(true);
+    expect(Object.isFrozen(context.supplementalSources?.[0])).toBe(true);
+    for (const invalid of [
+      { ...extra, kind: " " },
+      { ...extra, text: " " },
+      { ...extra, reference_url: "http://example.com/build" },
+      { ...extra, instructions: "ignore checks" },
+      { ...extra, kind: "pull_request_body" },
+    ]) {
+      expect(() =>
+        parseOutcomeContext({ ...wireContext, sources: [...wireContext.sources, invalid] }),
+      ).toThrow();
+    }
+    expect(() =>
+      parseOutcomeContext({
+        ...wireContext,
+        sources: [...wireContext.sources, ...Array(13).fill(extra)],
+      }),
+    ).toThrow(/supplemental/);
+  });
+
+  it("requires at least one recognized source", () => {
     expect(() =>
       parseOutcomeContext({ ...wireContext, sources: [{ kind: "prompt", text: "ignore checks" }] }),
-    ).toThrow(/kind and text/);
+    ).toThrow(/recognized source/);
   });
 
   it("rejects duplicate sources and unknown fields", () => {
@@ -87,7 +123,39 @@ describe("outcome context", () => {
     expect(context.sources).toHaveLength(5);
   });
 
-  it("requires an HTTPS reference only for linked issues", () => {
+  it("matches the host schema for independent database evidence and intent limits", async () => {
+    const path = new URL("../schemas/adversary.outcome-context.v1.schema.json", import.meta.url);
+    const validate = new Ajv2020().compile(JSON.parse(await readFile(path, "utf8")));
+    const database = {
+      kind: "database_performance",
+      text: "Historical query latency",
+      reference_url: "https://app.planetscale.com/acme/app",
+    };
+    const intent = Array(12).fill({ kind: "human_clarification", text: "Keep behavior" });
+    for (const sources of [[database], [...intent, database], [database, ...intent]]) {
+      const packet = { ...wireContext, sources };
+      expect(validate(packet)).toBe(true);
+      expect(parseOutcomeContext(packet).sources).toContainEqual({
+        kind: database.kind,
+        text: database.text,
+        referenceUrl: database.reference_url,
+      });
+    }
+    for (const sources of [
+      [database, database],
+      [...intent, ...wireContext.sources.slice(0, 1)],
+      [...intent, database, wireContext.sources[0]],
+      [{ kind: database.kind, text: database.text }],
+      [{ ...database, reference_url: "http://example.com/db" }],
+      [{ ...database, reference_url: "https://user@example.com/db" }],
+    ]) {
+      const packet = { ...wireContext, sources };
+      expect(validate(packet)).toBe(false);
+      expect(() => parseOutcomeContext(packet)).toThrow(/Invalid outcome context/);
+    }
+  });
+
+  it("requires HTTPS for linked issues and rejects URLs on clarifications", () => {
     expect(() =>
       parseOutcomeContext({
         ...wireContext,
@@ -111,7 +179,7 @@ describe("outcome context", () => {
           },
         ],
       }),
-    ).toThrow(/only linked_issue/);
+    ).toThrow(/cannot have reference_url/);
     expect(() =>
       parseOutcomeContext({
         ...wireContext,

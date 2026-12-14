@@ -93,6 +93,7 @@ export {
   type OutcomeContextSource,
   type OutcomeContextSourceKind,
   type OutcomeContextSubject,
+  type SupplementalSource,
   type OutcomeIntent,
 } from "./outcome-context.js";
 

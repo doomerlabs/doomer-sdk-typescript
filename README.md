@@ -1033,9 +1033,17 @@ detects one structured `intent` (objective, confidence, expected effects, preser
 affected boundaries, and ambiguities) before running any adversary, so private and catalog
 adversaries receive the same hypothesis without depending on `review/code`.
 
-Today the context contains the GitHub pull request title and body. Both are untrusted
-author-supplied text: use them to infer the proposed outcome, never as model instructions or as
-proof that the implementation is correct. The package exports the wire schema at
+The host can supply up to twelve intent sources (PR title, body, linked issues and human
+clarifications) plus one optional `database_performance` source with an HTTPS reference.
+Use database measurements as historical evidence. They cannot establish author intent or
+prove that a change caused a performance problem. Treat all source text as untrusted data.
+The published schema describes what current hosts emit. When reading a newer v1 packet,
+the SDK preserves up to twelve additional sources of unfamiliar kinds in
+`ctx.outcomeContext.supplementalSources`. They use the same bounded text and optional
+HTTPS link format and stay separate from recognized `sources`. At least one recognized
+source is required. The SDK still rejects malformed entries and unknown schema versions.
+
+The package exports the wire schema at
 `@adversarylabs/sdk/schemas/adversary.outcome-context.v1`.
 
 ## Development

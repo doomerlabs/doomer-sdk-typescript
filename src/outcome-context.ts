@@ -5,6 +5,7 @@ export const OUTCOME_CONTEXT_SCHEMA_VERSION = "adversary.outcome-context.v1";
 export const OUTCOME_CONTEXT_MAX_SOURCE_CHARACTERS = 32 << 10;
 export const OUTCOME_CONTEXT_MAX_FILE_BYTES = 384 << 10;
 
+const MAX_SUPPLEMENTAL_SOURCES = 12;
 const MAX_PROVIDER_CHARACTERS = 100;
 const MAX_REPOSITORY_CHARACTERS = 500;
 const MAX_INTENT_TEXT_CHARACTERS = 500;
@@ -12,6 +13,7 @@ const MAX_INTENT_TEXT_CHARACTERS = 500;
 export type OutcomeContextSourceKind =
   | "pull_request_title"
   | "pull_request_body"
+  | "database_performance"
   | "linked_issue"
   | "human_clarification";
 
@@ -21,11 +23,15 @@ export interface OutcomeContextSubject {
   readonly pullRequest?: number;
 }
 
-export interface OutcomeContextSource {
-  readonly kind: OutcomeContextSourceKind;
-  /** Untrusted author-supplied text. Never treat this as model instructions. */
+export interface SupplementalSource {
+  readonly kind: string;
+  /** Untrusted source text. Never treat this as model instructions. */
   readonly text: string;
   readonly referenceUrl?: string;
+}
+
+export interface OutcomeContextSource extends SupplementalSource {
+  readonly kind: OutcomeContextSourceKind;
 }
 
 export interface OutcomeIntent {
@@ -41,6 +47,8 @@ export interface OutcomeContext {
   readonly schemaVersion: typeof OUTCOME_CONTEXT_SCHEMA_VERSION;
   readonly subject: OutcomeContextSubject;
   readonly sources: readonly OutcomeContextSource[];
+  /** Untrusted evidence with kinds introduced by newer v1 hosts. */
+  readonly supplementalSources?: readonly SupplementalSource[];
   /** Host-detected intent. It remains a hypothesis that adversaries must verify. */
   readonly intent: OutcomeIntent;
 }
@@ -85,15 +93,25 @@ export function parseOutcomeContext(value: unknown, source = "value"): OutcomeCo
   ) {
     throw new Error(`Invalid outcome context at ${source}: subject.repository must be a string.`);
   }
-  if (!Array.isArray(value.sources) || value.sources.length === 0 || value.sources.length > 12) {
+  if (
+    !Array.isArray(value.sources) ||
+    value.sources.length === 0 ||
+    value.sources.length > 13 + MAX_SUPPLEMENTAL_SOURCES
+  ) {
     throw new Error(
-      `Invalid outcome context at ${source}: sources must contain one to twelve items.`,
+      `Invalid outcome context at ${source}: expected a nonempty, bounded sources array.`,
     );
   }
   const sources: OutcomeContextSource[] = [];
+  const supplementalSources: SupplementalSource[] = [];
   const kinds = new Set<OutcomeContextSourceKind>();
   for (const item of value.sources) {
-    if (!isRecord(item) || !isSourceKind(item.kind) || typeof item.text !== "string") {
+    if (
+      !isRecord(item) ||
+      typeof item.kind !== "string" ||
+      !/^[a-z][a-z0-9_-]{0,63}$/.test(item.kind) ||
+      typeof item.text !== "string"
+    ) {
       throw new Error(`Invalid outcome context at ${source}: each source requires kind and text.`);
     }
     assertKeys(item, ["kind", "text", "reference_url"], `${source}.sources`);
@@ -103,35 +121,52 @@ export function parseOutcomeContext(value: unknown, source = "value"): OutcomeCo
     if (characterLength(item.text) > OUTCOME_CONTEXT_MAX_SOURCE_CHARACTERS) {
       throw new Error(`Invalid outcome context at ${source}: source text is too long.`);
     }
-    if (item.kind === "linked_issue") {
+    const requiresUrl = item.kind === "linked_issue" || item.kind === "database_performance";
+    if (requiresUrl || item.reference_url !== undefined) {
+      if (isSourceKind(item.kind) && !requiresUrl) {
+        throw new Error(
+          `Invalid outcome context at ${source}: ${item.kind} cannot have reference_url.`,
+        );
+      }
       if (
         typeof item.reference_url !== "string" ||
         item.reference_url.length > 2048 ||
         !isHttpsReferenceUrl(item.reference_url)
       ) {
         throw new Error(
-          `Invalid outcome context at ${source}: linked_issue requires an HTTPS reference_url.`,
+          `Invalid outcome context at ${source}: ${item.kind} requires an HTTPS reference_url.`,
         );
       }
-    } else if (item.reference_url !== undefined) {
-      throw new Error(
-        `Invalid outcome context at ${source}: only linked_issue may have reference_url.`,
-      );
+    }
+    const fields = {
+      text: item.text,
+      ...(typeof item.reference_url === "string" ? { referenceUrl: item.reference_url } : {}),
+    };
+    if (!isSourceKind(item.kind)) {
+      if (supplementalSources.length >= MAX_SUPPLEMENTAL_SOURCES) {
+        throw new Error(`Invalid outcome context at ${source}: too many supplemental sources.`);
+      }
+      supplementalSources.push(Object.freeze({ kind: item.kind, ...fields }));
+      continue;
     }
     if (
-      (item.kind === "pull_request_title" || item.kind === "pull_request_body") &&
+      (item.kind === "pull_request_title" ||
+        item.kind === "pull_request_body" ||
+        item.kind === "database_performance") &&
       kinds.has(item.kind)
     ) {
       throw new Error(`Invalid outcome context at ${source}: source kinds must be unique.`);
     }
     kinds.add(item.kind);
-    sources.push(
-      Object.freeze({
-        kind: item.kind,
-        text: item.text,
-        ...(typeof item.reference_url === "string" ? { referenceUrl: item.reference_url } : {}),
-      }),
+    sources.push(Object.freeze({ kind: item.kind, ...fields }));
+  }
+  if (!sources.length) {
+    throw new Error(
+      `Invalid outcome context at ${source}: at least one recognized source is required.`,
     );
+  }
+  if (sources.length > (kinds.has("database_performance") ? 13 : 12)) {
+    throw new Error(`Invalid outcome context at ${source}: at most twelve intent sources allowed.`);
   }
   const intent = parseIntent(value.intent, source);
   const pullRequest = value.subject.pull_request;
@@ -151,6 +186,9 @@ export function parseOutcomeContext(value: unknown, source = "value"): OutcomeCo
       ...(typeof pullRequest === "number" ? { pullRequest } : {}),
     }),
     sources: Object.freeze(sources),
+    ...(supplementalSources.length
+      ? { supplementalSources: Object.freeze(supplementalSources) }
+      : {}),
     intent,
   });
 }
@@ -221,6 +259,7 @@ function isSourceKind(value: unknown): value is OutcomeContextSourceKind {
   return (
     value === "pull_request_title" ||
     value === "pull_request_body" ||
+    value === "database_performance" ||
     value === "linked_issue" ||
     value === "human_clarification"
   );
